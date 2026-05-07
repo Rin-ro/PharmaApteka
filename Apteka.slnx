@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Apteka/Apteka.csproj" />
+  <Project Path="AptekaLib/AptekaLib.csproj" />
+  <Project Path="PharmaApteka.Api/PharmaApteka.Api.csproj" />
+</Solution>
