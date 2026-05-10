@@ -16,6 +16,7 @@ namespace AptekaLib
         public decimal Sum { get; set; }
         public DateTime DateOfOrder { get; set; }
         public DateTime DateOfDelivery { get; set; }
+        public DateTime? DeliveryDate { get; set; }
         public Order(string status, User user, string paymentMethod, string deliveryMethod, decimal sum, DateTime dateOfOrder, DateTime dateOfDelivery)
         {
             UserId = user.Id;

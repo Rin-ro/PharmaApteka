@@ -1,7 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PharmaApteka.Api.Data;
-using PharmaApteka.Api.Models;
 using AptekaLib;
 
 namespace PharmaApteka.Api.Controllers
@@ -13,42 +12,86 @@ namespace PharmaApteka.Api.Controllers
         private readonly AppDbContext _db;
         public OrdersController(AppDbContext db) => _db = db;
 
-        [HttpGet("{orderId}/details")]
-        public async Task<ActionResult<object>> GetDetails(int orderId)
+        [HttpGet]
+        public async Task<ActionResult<IEnumerable<Order>>> GetAll()
         {
-            var order = await _db.Orders.FindAsync(orderId);
-            if (order == null) return NotFound();
-            var items = await _db.OrderPositions.Where(op => op.OrderId == orderId).ToListAsync();
-            var details = new List<object>();
+            return await _db.Orders.OrderByDescending(o => o.DateOfOrder).ToListAsync();
+        }
+
+        [HttpGet("user/{userId}")]
+        public async Task<ActionResult<IEnumerable<Order>>> GetUserOrders(int userId)
+        {
+            return await _db.Orders.Where(o => o.UserId == userId)
+                .OrderByDescending(o => o.DateOfOrder).ToListAsync();
+        }
+
+        [HttpGet("{id}/details")]
+        public async Task<ActionResult> GetOrderDetails(int id)
+        {
+            var order = await _db.Orders.FindAsync(id);
+            if (order == null) return NotFound(new { error = "Заказ не найден" });
+
+            var user = await _db.Users.FindAsync(order.UserId);
+            var items = await _db.OrderPositions.Where(o => o.OrderId == id).ToListAsync();
+            var result = new List<object>();
+
             foreach (var item in items)
             {
                 var med = await _db.Medicines.FindAsync(item.MedicineId);
-                details.Add(new { item.Id, MedicineId = item.MedicineId, MedicineName = med?.Name, item.Quantity, item.UnitPrice, Subtotal = item.Quantity * item.UnitPrice });
+                result.Add(new
+                {
+                    item.Id,
+                    item.MedicineId,
+                    medicineName = med?.Name,
+                    item.Quantity,
+                    item.UnitPrice,
+                    subtotal = item.Quantity * item.UnitPrice
+                });
             }
-            return Ok(new { order.Id, order.UserId, order.DateOfOrder, order.Status, order.PaymentMethod, order.DeliveryMethod, order.Sum, Items = details });
+
+            return Ok(new
+            {
+                order.Id,
+                order.UserId,
+                userName = user?.FIO,
+                order.DateOfOrder,
+                order.Status,
+                order.PaymentMethod,
+                order.DeliveryMethod,
+                order.DeliveryDate,   // требует наличия DeliveryDate в классе Order
+                order.Sum,
+                items = result
+            });
         }
 
         [HttpPost]
-        public async Task<ActionResult<Order>> Create([FromBody] CreateOrderRequest req)
+        public async Task<ActionResult<Order>> CreateOrder([FromBody] CreateOrderRequest req)
         {
             var user = await _db.Users.FindAsync(req.UserId);
             if (user == null) return BadRequest(new { error = "Пользователь не найден" });
 
-            using var tx = await _db.Database.BeginTransactionAsync();
+            using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
                 decimal total = 0;
                 var positions = new List<OrderPosition>();
 
-                foreach (var itemReq in req.Items)
+                foreach (var item in req.Items)
                 {
-                    var med = await _db.Medicines.FindAsync(itemReq.MedicineId);
-                    if (med == null) return BadRequest(new { error = $"Лекарство {itemReq.MedicineId} не найдено" });
-                    if (med.TheRestOfTheLayout < itemReq.Quantity) return BadRequest(new { error = $"Недостаточно {med.Name}" });
+                    var med = await _db.Medicines.FindAsync(item.MedicineId);
+                    if (med == null) return BadRequest(new { error = "Лекарство не найдено" });
+                    if (med.TheRestOfTheLayout < item.Quantity)
+                        return BadRequest(new { error = $"Недостаточно {med.Name} на складе" });
 
-                    total += med.Price * itemReq.Quantity;
-                    positions.Add(new OrderPosition { MedicineId = med.Id, Quantity = itemReq.Quantity, UnitPrice = med.Price });
-                    med.TheRestOfTheLayout -= itemReq.Quantity;
+                    total += med.Price * item.Quantity;
+                    positions.Add(new OrderPosition
+                    {
+                        MedicineId = med.Id,
+                        Quantity = item.Quantity,
+                        UnitPrice = med.Price
+                    });
+
+                    med.TheRestOfTheLayout -= item.Quantity;
                 }
 
                 var order = new Order
@@ -58,42 +101,120 @@ namespace PharmaApteka.Api.Controllers
                     Status = "Новый",
                     PaymentMethod = req.PaymentMethod,
                     DeliveryMethod = req.DeliveryMethod,
-                    Sum = total,
-                    DateOfDelivery = req.DeliveryDate ?? DateTime.Now.AddDays(3)
+                    DeliveryDate = req.DeliveryDate,
+                    Sum = total
                 };
+
                 _db.Orders.Add(order);
                 await _db.SaveChangesAsync();
 
-                foreach (var pos in positions) { pos.OrderId = order.Id; _db.OrderPositions.Add(pos); }
+                foreach (var pos in positions)
+                {
+                    pos.OrderId = order.Id;
+                    _db.OrderPositions.Add(pos);
+                }
                 await _db.SaveChangesAsync();
 
                 var cartItems = await _db.CartItems.Where(c => c.UserId == req.UserId).ToListAsync();
                 _db.CartItems.RemoveRange(cartItems);
                 await _db.SaveChangesAsync();
 
-                _db.Notifications.Add(new Notification { UserId = req.UserId, Message = $"Заказ №{order.Id} принят", CreatedDate = DateTime.Now, IsRead = false });
+                _db.Notifications.Add(new Notification
+                {
+                    UserId = req.UserId,
+                    Message = $"Ваш заказ №{order.Id} принят. Сумма: {total}",
+                    CreatedDate = DateTime.Now
+                });
                 await _db.SaveChangesAsync();
 
-                await tx.CommitAsync();
-                return CreatedAtAction(nameof(GetDetails), new { orderId = order.Id }, order);
+                await transaction.CommitAsync();
+                return CreatedAtAction(nameof(GetOrderDetails), new { id = order.Id }, order);
             }
-            catch { await tx.RollbackAsync(); throw; }
+            catch
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { error = "Ошибка при создании заказа" });
+            }
         }
 
-        [HttpPost("{orderId}/repeat")]
-        public async Task<ActionResult<Order>> Repeat(int orderId)
+        [HttpPut("{id}/status")]
+        public async Task<IActionResult> UpdateStatus(int id, [FromBody] UpdateStatusRequest req)
         {
-            var oldOrder = await _db.Orders.FindAsync(orderId);
-            if (oldOrder == null) return NotFound();
-            var items = await _db.OrderPositions.Where(op => op.OrderId == orderId).ToListAsync();
-            var req = new CreateOrderRequest
+            var order = await _db.Orders.FindAsync(id);
+            if (order == null) return NotFound(new { error = "Заказ не найден" });
+            order.Status = req.Status;
+            await _db.SaveChangesAsync();
+
+            _db.Notifications.Add(new Notification
             {
-                UserId = oldOrder.UserId,
-                PaymentMethod = oldOrder.PaymentMethod,
-                DeliveryMethod = oldOrder.DeliveryMethod,
-                Items = items.Select(i => new OrderItemRequest { MedicineId = i.MedicineId, Quantity = i.Quantity }).ToList()
-            };
-            return await Create(req);
+                UserId = order.UserId,
+                Message = $"Статус заказа №{id} изменён на {req.Status}",
+                CreatedDate = DateTime.Now
+            });
+            await _db.SaveChangesAsync();
+            return NoContent();
         }
+
+        [HttpPost("{id}/repeat")]
+        public async Task<ActionResult<Order>> RepeatOrder(int id)
+        {
+            var old = await _db.Orders.FindAsync(id);
+            if (old == null) return NotFound(new { error = "Заказ не найден" });
+
+            var oldItems = await _db.OrderPositions.Where(o => o.OrderId == id).ToListAsync();
+            var newReq = new CreateOrderRequest
+            {
+                UserId = old.UserId,
+                PaymentMethod = old.PaymentMethod,
+                DeliveryMethod = old.DeliveryMethod,
+                Items = oldItems.Select(i => new OrderItemRequest
+                {
+                    MedicineId = i.MedicineId,
+                    Quantity = i.Quantity
+                }).ToList()
+            };
+
+            return await CreateOrder(newReq);
+        }
+
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> CancelOrder(int id)
+        {
+            var order = await _db.Orders.FindAsync(id);
+            if (order == null) return NotFound(new { error = "Заказ не найден" });
+            if (order.Status == "Доставлен" || order.Status == "Отменен")
+                return BadRequest(new { error = "Нельзя отменить заказ в таком статусе" });
+
+            var items = await _db.OrderPositions.Where(o => o.OrderId == id).ToListAsync();
+            foreach (var item in items)
+            {
+                var med = await _db.Medicines.FindAsync(item.MedicineId);
+                if (med != null) med.TheRestOfTheLayout += item.Quantity;
+            }
+
+            order.Status = "Отменен";
+            await _db.SaveChangesAsync();
+            return NoContent();
+        }
+    }
+
+    public class CreateOrderRequest
+    {
+        public int UserId { get; set; }
+        public string PaymentMethod { get; set; } = "Наличные";
+        public string DeliveryMethod { get; set; } = "Самовывоз";
+        public DateTime? DeliveryDate { get; set; }
+        public List<OrderItemRequest> Items { get; set; } = new();
+    }
+
+    public class OrderItemRequest
+    {
+        public int MedicineId { get; set; }
+        public int Quantity { get; set; }
+    }
+
+    public class UpdateStatusRequest
+    {
+        public string Status { get; set; } = "";
     }
 }

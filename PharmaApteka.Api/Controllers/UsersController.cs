@@ -16,33 +16,57 @@ namespace PharmaApteka.Api.Controllers
 
 
         [HttpPost("register")]
-        public async Task<ActionResult<User>> Register([FromBody] UserRegisterRequest req) 
+        public async Task<IActionResult> Register([FromBody] UserRegisterRequest req)
         {
-            if (await _db.Users.AnyAsync(u => u.Login == req.Login))
-                return BadRequest(new { error = "Логин занят" });
-
-            var user = new User
+            try
             {
-                Login = req.Login,
-                PasswordHash = req.Password,
-                EmailOrPhone = req.EmailOrPhone,
-                FIO = req.FIO,
-                DateOfCreate = DateTime.Now
-            };
-            _db.Users.Add(user);
-            await _db.SaveChangesAsync();
-            return CreatedAtAction(nameof(GetById), new { id = user.Id }, user);
+                List<User> allUsers = await _db.Users.ToListAsync();
+                User foundUser = null;
+                foreach (User u in allUsers)
+                {
+                    if (u.Login == req.Login)
+                    {
+                        foundUser = u;
+                        break;
+                    }
+                }
+                if (foundUser != null)
+                { return BadRequest("Этот логин уже занят"); }
+                User newUser = new User();
+                newUser.Login = req.Login;
+                newUser.PasswordHash = req.Password;
+                newUser.EmailOrPhone = req.EmailOrPhone;
+                newUser.FIO = req.FIO;
+                newUser.DateOfCreate = DateTime.Now;
+                _db.Users.Add(newUser);
+                int result = await _db.SaveChangesAsync();
+                if (result > 0)
+                { return Ok(new { message = "Регистрация успешна", id = newUser.Id }); }
+                else
+                { return StatusCode(500, "Не удалось сохранить пользователя"); }
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, "Ошибка сервера: " + ex.Message);
+            }
         }
 
         [HttpPost("login")]
-        public async Task<ActionResult<object>> Login([FromBody] UserLoginRequest req)
+        public async Task<IActionResult> Login([FromBody] UserLoginRequest req)
         {
             var user = await _db.Users.FirstOrDefaultAsync(u =>
                 u.Login == req.Login && u.PasswordHash == req.Password);
             if (user == null)
-                return Unauthorized(new { error = "Неверный логин или пароль" });
-
-            return Ok(new { userId = user.Id, token = $"token-{user.Id}", fullName = user.FIO });
+            {
+                return Unauthorized(new { message = "Неверный логин или пароль" });
+            }
+            var answer = new
+            {
+                id = user.Id,     
+                name = user.FIO,     
+                token = "token-" + user.Id 
+            };
+            return Ok(answer);
         }
 
 
@@ -90,6 +114,17 @@ namespace PharmaApteka.Api.Controllers
             var n = await _db.Notifications.FindAsync(id);
             if (n == null) return NotFound();
             n.IsRead = true;
+            await _db.SaveChangesAsync();
+            return NoContent();
+        }
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> Delete(int id)
+        {
+            var user = await _db.Users.FindAsync(id);
+            if (user == null) return NotFound(new { error = "Пользователь не найден" });
+            var hasOrders = await _db.Orders.AnyAsync(o => o.UserId == id);
+            if (hasOrders) return BadRequest(new { error = "Нельзя удалить: у пользователя есть заказы" });
+            _db.Users.Remove(user);
             await _db.SaveChangesAsync();
             return NoContent();
         }
