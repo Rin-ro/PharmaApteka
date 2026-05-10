@@ -1,5 +1,5 @@
 <Solution>
-  <Project Path="Apteka/Apteka.csproj" />
-  <Project Path="AptekaLib/AptekaLib.csproj" />
+  <Project Path="Apteka/Apteka.csproj" Id="b3b0243e-b48f-4d03-9d74-c61c79954a0e" />
+  <Project Path="AptekaLib/AptekaLib.csproj" Id="c48dd5bd-884f-47d8-8a51-0cc627cf3f86" />
   <Project Path="PharmaApteka.Api/PharmaApteka.Api.csproj" />
 </Solution>

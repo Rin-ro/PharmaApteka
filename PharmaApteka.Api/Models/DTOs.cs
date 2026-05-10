@@ -54,4 +54,27 @@
         public decimal Discount { get; set; }
         public decimal Total { get; set; }
     }
+    public class AddToCartRequest { 
+        public int UserId { get; set; } 
+        public int MedicineId { get; set; } 
+        public int Quantity { get; set; } = 1; 
+    }
+    public class UpdateCartRequest { 
+        public int UserId { get; set; } 
+        public int MedicineId { get; set; } 
+        public int Quantity { get; set; } 
+    }
+    public class UserLoginRequest
+    {
+        public string Login { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
+    }
+
+    public class UserRegisterRequest
+    {
+        public string Login { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
+        public string EmailOrPhone { get; set; } = string.Empty;
+        public string FIO { get; set; } = string.Empty;
+    }
 }
